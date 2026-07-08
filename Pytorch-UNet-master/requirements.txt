@@ -1,0 +1,7 @@
+h5py
+matplotlib==3.10.9
+nibabel==5.4.2
+numpy==2.4.4
+Pillow==12.2.0
+scipy==1.17.1
+tqdm==4.67.3

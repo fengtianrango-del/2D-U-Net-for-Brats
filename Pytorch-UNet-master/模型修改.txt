@@ -1,0 +1,119 @@
+1使用bilinear上采样（运行时给参数）
+2不使用amp混合精度，会下溢（运行时不给参数）
+3增大batchsize（运行时调参数）
+4增大训练轮数（运行时调参数）50-300epoch
+5调整loss类不平衡，net像素量过少（做类别权重loss，统计各类别像素数，根据像素数比例做权重）
+6gpu利用率不高（2.5d频繁加载切片，现改为子进程并行加载，也就是一次性加载多个batch的数据），（模型每隔一段时间会做dice验证，这个验证增加了10%的训练时间，目前并未修改）
+7readme和dock已修改，原版可见于trae文件夹
+8braintumor     unet-brats_torch2.6-cu124:latest
+9修改了train的dice验证集数，降低每次验证的计算成本（另外几个版本的还没改），修改在“判断python切片程序是否需要cpu”中
+10修改文件读取方式，改为将所有数据文件压缩为特定文件，一次大训练只在一个文件中读取（新增pack_to_h5.py，更改data_loading.py、train.py、）
+11过去曾尝试隔切片实现2.5d，效果不佳遂放弃
+12曾尝试2.5d，噪音过大遂放弃。
+13放弃之前对loss函数的改造，改用论文的loss
+
+
+
+C:\Users\34544\AppData\Local\Programs\Python\Python313\python.exe train.py --max-patients 450 --epochs 80 --bilinear --batch-size 8
+C:\Users\34544\AppData\Local\Programs\Python\Python313\python.exe train.py --max-patients 450 --epochs 50 --bilinear --batch-size 8
+C:\Users\34544\AppData\Local\Programs\Python\Python313\python.exe train.py --max-patients 5 --epochs 1 --bilinear --batch-size 2 -w 2
+python train.py --max-patients 20 --epochs 1 --bilinear --batch-size 2 -w 4
+python train.py --max-patients 450 --epochs 100 --bilinear --batch-size 4 -w 4
+python train.py --max-patients 450 --epochs 100 --bilinear --batch-size 2 -w 4
+
+# 使用 HDF5 打包模式（需先运行 pack_to_h5.py 生成 braTS_all.h5）
+# 1. 安装依赖
+python3 -m pip install h5py
+
+# 2. 在服务器上打包（约 5-15 分钟）
+python pack_to_h5.py
+
+# 3. 训练（自动检测 braTS_all.h5，无需 --h5 参数）
+python train.py --max-patients 450 --epochs 100 --bilinear --batch-size 2 -w 4
+
+# 也可以显式指定路径
+python train.py --max-patients 450 --epochs 100 --bilinear --batch-size 2 -w 4 --h5 ../Task01_BrainTumour/braTS_all.h5
+python train.py --max-patients 450 --epochs 100 --bilinear --batch-size 4 -w 8 --h5 ../Task01_BrainTumour/braTS_all.h5
+python train.py --max-patients 450 --epochs 100 --bilinear --batch-size 6 -w 12 --h5 ../Task01_BrainTumour/braTS_all.h5
+python train.py --max-patients 450 --epochs 100 --bilinear --batch-size 12 -w 12 --h5 ../Task01_BrainTumour/braTS_all.h5
+
+
+实现服务器断网跑
+### 第一步：安装 tmux（如果服务器没有）
+apt update && apt install tmux -y
+如果提示已安装，跳过这步。
+
+### 第二步：创建 tmux 会话并命名
+tmux new -s train
+回车后，MobaXterm 界面会出现：
+
+- 底部一条绿色的状态栏
+- 左侧显示 [train] （会话名）
+- 终端内容和之前一样
+### 第三步：在 tmux 里运行训练命令
+cd /path/to/Pytorch-UNet-master
+python train.py --max-patients 20 --epochs 1 --bilinear --batch-size 2 -w 4
+此时训练开始，进度条正常滚动。
+
+### 第四步：断开 tmux 会话（训练继续跑）
+按键盘：
+
+```
+先按 Ctrl+B，松开，再按 D
+```
+（不是 Ctrl+B+D 同时按，是 Ctrl+B 松开后再单独按 D）
+
+终端会显示：
+
+```
+[detached (from session train)]
+```
+此时你回到了普通终端，可以直接关 MobaXterm、关机、断网。服务器上的训练 不会停 。
+
+### 第五步：重新连接后恢复会话
+下次打开 MobaXterm 连上服务器后：
+
+```
+tmux attach -t train
+```
+你会回到训练界面，进度条还在跑，就像没断开过一样。
+
+
+
+
+
+无论是推理（predict）还是训练（train）还是画图（plot_loss_curve），都需要显式使用参数“ --attention”来调用attention gate
+
+
+训练&推理
+python train.py --max-patients 450 --epochs 100 --bilinear --batch-size 12 -w 12 --h5 ../Task01_BrainTumour/braTS_all.h5 --attention
+python predict.py --model checkpoints/checkpoint_epoch100.pth --input slice.npy --bilinear --attention
+
+
+14添加SE通道注意力机制（SEBlock），在每个DoubleConv之后插入挤压-激发模块（r=16）。使用时加 --se 参数
+  - 论文 "1-s2.0-S001048252501399X-main.pdf" 描述的通道注意力
+  - Squeeze: GAP → Excitation: FC(降维) → ReLU → FC(恢复) → Sigmoid → Scale
+
+16添加Gabor双特征融合输入层（GaborDualFusion），论文核心模块。使用时加 --gabor 参数
+  - 论文 "1-s2.0-S001048252501399X-main.pdf" 完整输入方案
+  - 双路径: GaborConv2d(4→32, 7×7训) ∥ Conv2d(4→32, 3×3) → ReLU → Concat = 64ch
+  - Gabor 参数(θ,λ,φ,σ)可训练，额外开销 ~46K 参数
+
+# SE + Attention + Gabor 联合训练（论文完整方案）
+python train.py --max-patients 450 --epochs 40 --bilinear --batch-size 36 -w 12 --h5 ../Task01_BrainTumour/braTS_all.h5 --attention --se --gabor
+
+
+# 推理（根据训练时使用的参数保持一致）
+python predict.py --model checkpoints/checkpoint_epoch100.pth --input slice.npy --bilinear --attention --se
+
+
+
+# 有 Gabor 的 checkpoint（参数必须与训练时一致！）
+python eval_with_cc.py --model checkpoints/checkpoint_epoch40.pth --bilinear --attention --se --gabor
+python eval_with_cc.py --model checkpoints/checkpoint_epoch40.pth --bilinear --attention --se --gabor --cc --batch-size 4
+
+python plot_loss_curve.py --bilinear --attention --se --gabor
+
+0.3
+python train.py --max-patients 450 --epochs 40 --bilinear --batch-size 36 -w 12 --h5 ../Task01_BrainTumour/braTS_all.h5 --attention --se --gabor
+python plot_loss_curve.py --bilinear --attention --se --gabor
